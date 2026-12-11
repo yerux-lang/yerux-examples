@@ -1,0 +1,8 @@
+[package]
+name = "blog_example"
+version = "0.1.0"
+
+[dependencies]
+examplekit = { path = "../common" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git" }
+yoke = { git = "https://github.com/yerux-lang/yoke.git" }

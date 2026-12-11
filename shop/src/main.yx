@@ -1,0 +1,121 @@
+import examplekit
+import store
+import yawl
+import yonder as ui
+import yonder.painting
+import yurt
+import yurt.db
+import std.env
+import std.http
+import std.http.server
+import std.json
+import std.net
+
+struct Site { database: db.Database, admin: yurt.App<store.Admin> }
+
+fn products(site: view Site, request: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let rows = site.database.query("product").all().map_err(|_| yawl.reject(500, "Could not read catalogue"))?
+  var items = List<json.Value>.new()
+  for i in 0..rows.len() {
+    let row = rows.at(i)
+    var item = json.record()
+    item.put_int("id", row.id)
+    item.put_str("name", row.text("name"))
+    item.put_int("cents", row.int("cents"))
+    item.put_int("stock", row.int("stock"))
+    items.push(item.value())
+  }
+  var reply = json.record()
+  reply.put("products", json.Value.Arr(move items))
+  return Ok(yawl.json_response(reply.value()))
+}
+
+fn order(site: view Site, request: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let sent = request.json_body()?
+  let product = json.get_int(sent, "product").unwrap_or(0)
+  if product < 1 { return Err(yawl.reject_json(400, "Expected a positive product ID")) }
+  let id = store.buy(site.database, product).map_err(|problem| yawl.reject_json(409, problem))?
+  var receipt = json.record()
+  receipt.put_int("order", id)
+  return Ok(server.json(201, json.to_string(receipt.value())))
+}
+
+fn admin(site: view Site, request: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let raw = request.raw()
+  if !examplekit.admin_path(raw.path) { return Err(yawl.reject(404, "Not found")) }
+  return Ok(site.admin.handle(raw))
+}
+
+fn launch(port: Int, path: view String) -> Result<Bool, String> {
+  let key = examplekit.secret()?
+  let database = store.open(path)?
+  let backend = store.admin(database, key)?
+  var routes = yawl.router<Site>()
+  routes.get("/api/products", products)
+  routes.post("/api/orders", order)
+  routes.fallback(admin)
+  return examplekit.serve(yawl.app(Site { database: move database, admin: move backend }, move routes), port, yawl.config())
+}
+
+fn screen(value: view json.Value, message: view String, svg: Bool) -> String {
+  let theme = ui.material()
+  var rows = List<ui.Widget>.new()
+  if !message.is_empty() { rows.push(ui.text(message)) }
+  let content = json.get(value, "products")
+  match content {
+    Some(json.Value.Arr(items)) => {
+      for i in 0..items.len() {
+        let item = items.at(i)
+        let id = json.get_int(item, "id").unwrap_or(0)
+        let label = json.get_str(item, "name").unwrap_or("")
+        let cents = json.get_int(item, "cents").unwrap_or(0)
+        let stock = json.get_int(item, "stock").unwrap_or(0)
+        rows.push(ui.text("{id}  {label}  |  {cents} cents  |  {stock} in stock"))
+      }
+      if items.is_empty() { rows.push(ui.text("No products")) }
+    }
+    _ => { rows.push(ui.text("Catalogue unavailable")) }
+  }
+  let tree = ui.tree(ui.scaffold(theme, ui.app_bar(theme, "Stationery shop"), ui.padding(1, ui.column(move rows, 1))), 62, 10)
+  let drawn = painting.display(tree.render)
+  if svg { return painting.svg(drawn) }
+  return painting.ascii(drawn)
+}
+
+fn desktop(port: Int, product: Int, svg: Bool) -> Result<String, String> {
+  let address = net.address("127.0.0.1", port).map_err(|error| error.show())?
+  let headers = List<(String, String)>.new()
+  var message = String.new()
+  if product > 0 {
+    var sent = json.record()
+    sent.put_int("product", product)
+    let reply = http.post_json(address, "127.0.0.1", "/api/orders", headers, json.to_string(sent.value())).map_err(|error| error.show())?
+    if reply.status != 201 { return Err("Order failed (HTTP {reply.status}): {reply.body}") }
+    let receipt = json.parse(reply.body).map_err(|error| error.show())?
+    message = "Order #{json.get_int(receipt, "order").unwrap_or(0)} confirmed"
+  }
+  let reply = http.get(address, "127.0.0.1", "/api/products", headers).map_err(|error| error.show())?
+  if reply.status != 200 { return Err("Catalogue failed (HTTP {reply.status})") }
+  let catalogue = json.parse(reply.body).map_err(|error| error.show())?
+  return Ok(screen(catalogue, message, svg))
+}
+
+fn run() -> Result<String, String> {
+  let args = env.args()
+  if args.len() == 4 && args.at(1).eq("serve") {
+    let _ = launch(examplekit.port(args.at(2), true)?, args.at(3))?
+    return Ok("")
+  }
+  if args.len() == 3 && args.at(1).eq("seed") { return store.seed(store.open(args.at(2))?) }
+  if args.len() == 4 && args.at(1).eq("admin") { return store.add_admin(store.open(args.at(2))?, args.at(3)) }
+  if args.len() >= 3 && args.at(1).eq("catalog") {
+    return desktop(examplekit.port(args.at(2), false)?, 0, args.len() == 4 && args.at(3).eq("--svg"))
+  }
+  var product = 0
+  if args.len() >= 4 && args.at(1).eq("buy") && args.at(3).parse_int(product) && product > 0 {
+    return desktop(examplekit.port(args.at(2), false)?, product, args.len() == 5 && args.at(4).eq("--svg"))
+  }
+  return Err("Usage: shop seed DB | admin DB USER | serve PORT DB | catalog PORT [--svg] | buy PORT PRODUCT [--svg]")
+}
+
+fn main() { examplekit.line(run()) }

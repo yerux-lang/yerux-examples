@@ -1,0 +1,51 @@
+import examplekit
+import notebook
+import yoke
+import std.http.server
+import std.json
+import std.sync
+
+struct Site { path: String, writers: sync.Semaphore }
+
+fn problem(code: Int, text: view String) -> yoke.Abort {
+  var value = json.record()
+  value.put_str("error", text)
+  return yoke.abort_json(code, value.value())
+}
+
+fn read(site: view Site, context: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let board = notebook.load(site.path).map_err(|_| problem(500, "Could not load tasks"))?
+  return Ok(yoke.json_response(notebook.value(board, false)))
+}
+
+fn commit(path: view String, incoming: notebook.Notebook) -> Result<yoke.Response, yoke.Abort> {
+  let current = notebook.load(path).map_err(|_| problem(500, "Could not load tasks"))?
+  var next = move incoming
+  if next.revision != current.revision { return Err(problem(409, "Tasks changed remotely")) }
+  if current.revision >= notebook.MAX_NUMBER { return Err(problem(409, "Revision limit reached")) }
+  next.revision = current.revision + 1
+  let _ = notebook.save(path, next).map_err(|_| problem(500, "Could not save tasks"))?
+  return Ok(yoke.json_response(notebook.value(next, false)))
+}
+
+fn write(site: view Site, context: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if !context.is_json() { return Err(problem(415, "Send application/json")) }
+  let next = notebook.decode(context.body, false).map_err(|error| problem(400, error))?
+  site.writers.acquire()
+  let reply = commit(site.path, move next)
+  site.writers.release()
+  return move reply
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/tasks", "tasks", read)
+    app.put("/tasks", "sync", write)
+  }
+}
+
+pub fn launch(port: Int, path: view String) -> Result<Bool, String> {
+  let key = examplekit.secret()?
+  let front = yoke.server_for(Site { path: path.clone(), writers: sync.semaphore(1) }, yoke.configure(key))?
+  return examplekit.serve(move front, port, server.config())
+}

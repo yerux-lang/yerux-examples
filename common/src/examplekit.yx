@@ -1,0 +1,63 @@
+// Shared loopback startup and command-line parsing for the examples.
+import std.http.server
+import std.io
+import std.env
+import std.net
+
+pub fn port(value: view String, random: Bool) -> Result<Int, String> {
+  var n = 0
+  let lowest = if random { 0 } else { 1 }
+  if !value.parse_int(n) || n < lowest || n > 65535 { return Err("Invalid TCP port") }
+  return Ok(n)
+}
+
+pub fn listen(port: Int) -> Result<net.TcpListener, String> {
+  let address = net.address("127.0.0.1", port).map_err(|error| error.show())?
+  return net.listen(address).map_err(|error| error.show())
+}
+
+pub fn announce(listener: view net.TcpListener) -> Result<Int, String> {
+  let endpoint = net.listener_local_addr(listener).map_err(|error| error.show())?
+  let _ = io.write_stdout("listening {endpoint.port}\n").map_err(|error| error.show())?
+  return Ok(endpoint.port)
+}
+
+pub fn serve<S: server.Handler>(handler: S, port: Int, limits: view server.Config) -> Result<Bool, String> {
+  let listener = listen(port)?
+  let _ = announce(listener)?
+  let _ = server.serve(listener, Shared.new(move handler), limits, server.stop_handle())
+  return Ok(true)
+}
+
+pub fn line(outcome: Result<String, String>) {
+  match move outcome {
+    Ok(output) => { let _ = io.write_stdout(output) }
+    Err(problem) => { let _ = io.write_stderr("{problem}\n"); io.exit(1) }
+  }
+}
+
+pub fn secret() -> Result<String, String> {
+  let value = env.get("EXAMPLE_SESSION_KEY").unwrap_or("")
+  if value.len() < 32 { return Err("Set EXAMPLE_SESSION_KEY to at least 32 bytes") }
+  return Ok(move value)
+}
+
+pub fn fields(items: view [Text]) -> List<(String, String)> {
+  var pairs = List<(String, String)>.new()
+  var i = 0
+  while i + 1 < items.len() {
+    pairs.push((String.from(items.at(i)), String.from(items.at(i + 1))))
+    i = i + 2
+  }
+  return move pairs
+}
+
+pub fn names(items: view [Text]) -> List<String> {
+  var list = List<String>.new()
+  for i in 0..items.len() { list.push(String.from(items.at(i))) }
+  return move list
+}
+
+pub fn admin_path(path: view String) -> Bool {
+  return path.eq("/admin") || path.starts_with("/admin/") || path.starts_with("/accounts/")
+}

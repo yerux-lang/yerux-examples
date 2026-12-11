@@ -1,0 +1,115 @@
+import examplekit
+import yoke
+import yurt
+import yurt.accounts
+import yurt.auth
+import yurt.autoadmin
+import yurt.db
+import yurt.templates
+import std.env
+import std.http.server
+import std.validation
+
+struct Editorial {}
+struct Landing { database: db.Database }
+struct Site { landing: yoke.Server<Landing>, editorial: yurt.App<Editorial> }
+
+fn migrate(path: view String) -> Result<db.Database, String> {
+  let database = db.open(path)?
+  var fields = List<db.Field>.new()
+  fields.push(db.text("slug").distinct().limit(80))
+  fields.push(db.text("title").limit(120))
+  fields.push(db.long_text("body").limit(2000))
+  fields.push(db.boolean("published").with_default("false"))
+  var operations = List<db.Op>.new()
+  operations.push(db.Op.CreateModel(String.from("post"), move fields))
+  var plan = List<db.Migration>.new()
+  plan.push(accounts.migration())
+  plan.push(db.migration("editorial_0001", move operations))
+  let _ = database.migrate(plan)?
+  return Ok(move database)
+}
+
+fn seed(database: view db.Database) -> Result<String, String> {
+  let _ = database.atomic(|draft| {
+    let posts = draft.query("post").all()?
+    if !posts.is_empty() { return Ok(false) }
+    let _ = draft.insert("post", examplekit.fields(["slug", "hello", "title", "Hello & welcome", "body", "Notes from the <workshop>.", "published", "true"])).map_err(|error| validation.display(error))?
+    let _ = draft.insert("post", examplekit.fields(["slug", "next", "title", "Next issue", "body", "Unreleased.", "published", "false"])).map_err(|error| validation.display(error))?
+    return Ok(true)
+  })?
+  return Ok("Posts ready\n")
+}
+
+fn slug_ok(slug: view String) -> Bool {
+  if slug.is_empty() { return false }
+  for i in 0..slug.len() {
+    let c = slug.byte(i)
+    if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { return false }
+  }
+  return true
+}
+
+fn index(state: view Landing, context: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let rows = state.database.query("post").filter("published", "true").order_by("title").all().map_err(|_| yoke.abort(500))?
+  var links = String.new()
+  for i in 0..rows.len() {
+    let row = rows.at(i)
+    let slug = row.text("slug")
+    if slug_ok(slug) { links.push_str("<li><a href=\"/posts/{slug}\">{yoke.escape(row.text("title"))}</a></li>\n") }
+  }
+  return Ok(yoke.html("<!doctype html>\n<meta charset=utf-8>\n<title>Workshop journal</title>\n<h1>Workshop journal</h1>\n<ul>\n{links}</ul>\n"))
+}
+
+fn article(state: view Landing, context: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let slug = context.view_arg("slug")
+  if !slug_ok(slug) { return Err(yoke.abort(404)) }
+  let rows = state.database.query("post").filter("published", "true").filter("slug", slug).all().map_err(|_| yoke.abort(500))?
+  if rows.is_empty() { return Err(yoke.abort(404)) }
+  let title = yoke.escape(rows.at(0).text("title"))
+  let body = yoke.escape(rows.at(0).text("body"))
+  return Ok(yoke.html("<!doctype html>\n<meta charset=utf-8>\n<title>{title}</title>\n<a href=\"/\">All posts</a>\n<article><h1>{title}</h1><p>{body}</p></article>\n"))
+}
+
+impl yoke.Application for Landing {
+  fn setup(view self, app: mut yoke.App<Landing>) {
+    app.get("/", "index", index)
+    app.get("/posts/<slug>", "article", article)
+  }
+}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if examplekit.admin_path(req.path) { return self.editorial.handle(req) }
+    return self.landing.handle(req)
+  }
+}
+
+fn launch(port: Int, path: view String) -> Result<Bool, String> {
+  let key = examplekit.secret()?
+  let database = migrate(path)?
+  let sessions = auth.configure(key, server.session_config())?
+  var models = autoadmin.site("Workshop editors")
+  models.register("post", examplekit.names(["title", "slug", "published"]))
+  var panel = yurt.app(Editorial {}, move sessions, templates.registry(), yurt.router<Editorial>())
+  panel.install(database.handle(), accounts.roles(), move models)
+  let front = yoke.server_for(Landing { database: move database }, yoke.configure(key))?
+  return examplekit.serve(Site { landing: move front, editorial: move panel }, port, server.config())
+}
+
+fn run() -> Result<String, String> {
+  let args = env.args()
+  if args.len() == 4 && args.at(1).eq("serve") {
+    let _ = launch(examplekit.port(args.at(2), true)?, args.at(3))?
+    return Ok("")
+  }
+  if args.len() == 3 && args.at(1).eq("seed") { return seed(migrate(args.at(2))?) }
+  if args.len() == 4 && args.at(1).eq("admin") {
+    let database = migrate(args.at(2))?
+    let _ = accounts.create_user(database, args.at(3), env.get("EXAMPLE_ADMIN_PASSWORD").unwrap_or(""), "superuser").map_err(|error| validation.display(error))?
+    return Ok("Admin created\n")
+  }
+  return Err("Usage: blog seed DB | admin DB USER | serve PORT DB")
+}
+
+fn main() { examplekit.line(run()) }

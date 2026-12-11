@@ -1,0 +1,84 @@
+import examplekit
+import yurt
+import yurt.accounts
+import yurt.auth
+import yurt.autoadmin
+import yurt.db
+import yurt.templates
+import std.env
+import std.http.server
+import std.validation
+
+pub struct Admin {}
+
+fn plan() -> List<db.Migration> {
+  var product = List<db.Field>.new()
+  product.push(db.text("name").limit(60))
+  product.push(db.integer("cents"))
+  product.push(db.integer("stock"))
+  var receipt = List<db.Field>.new()
+  receipt.push(db.reference("product", "product"))
+  receipt.push(db.integer("cents"))
+  var tables = List<db.Op>.new()
+  tables.push(db.Op.CreateModel(String.from("product"), move product))
+  tables.push(db.Op.CreateModel(String.from("receipt"), move receipt))
+  var plan = List<db.Migration>.new()
+  plan.push(accounts.migration())
+  plan.push(db.migration("shop_0001", move tables))
+  return move plan
+}
+
+pub fn open(path: view String) -> Result<db.Database, String> {
+  let database = db.open(path)?
+  let _ = database.migrate(plan())?
+  return Ok(move database)
+}
+
+pub fn seed(database: view db.Database) -> Result<String, String> {
+  let _ = database.atomic(|draft| {
+    let products = draft.query("product").all()?
+    if !products.is_empty() { return Ok(false) }
+    let _ = draft.insert("product", examplekit.fields(["name", "Pocket notebook", "cents", "450", "stock", "2"])).map_err(|error| validation.display(error))?
+    let _ = draft.insert("product", examplekit.fields(["name", "Graph paper", "cents", "325", "stock", "1"])).map_err(|error| validation.display(error))?
+    return Ok(true)
+  })?
+  return Ok("Catalogue ready\n")
+}
+
+pub fn buy(database: view db.Database, product: Int) -> Result<Int, String> {
+  var order = 0
+  let _ = database.atomic(|draft| {
+    let row = match draft.get("product", product) {
+      Some(found) => { move found }
+      None => { return Err("No such product") }
+    }
+    let stock = row.int("stock")
+    let cents = row.int("cents")
+    if stock < 1 || cents < 0 { return Err("Product unavailable") }
+    var change = List<(String, String)>.new()
+    change.push((String.from("stock"), "{stock - 1}"))
+    let _ = draft.update("product", product, change).map_err(|error| validation.display(error))?
+    var fields = List<(String, String)>.new()
+    fields.push((String.from("product"), "{product}"))
+    fields.push((String.from("cents"), "{cents}"))
+    order = draft.insert("receipt", fields).map_err(|error| validation.display(error))?
+    return Ok(true)
+  })?
+  return Ok(order)
+}
+
+pub fn add_admin(database: view db.Database, name: view String) -> Result<String, String> {
+  let password = env.get("EXAMPLE_ADMIN_PASSWORD").unwrap_or("")
+  let _ = accounts.create_user(database, name, password, "superuser").map_err(|error| validation.display(error))?
+  return Ok("Admin created\n")
+}
+
+pub fn admin(database: view db.Database, key: view String) -> Result<yurt.App<Admin>, String> {
+  let sessions = auth.configure(key, server.session_config())?
+  var models = autoadmin.site("Stationery shop")
+  models.register("product", examplekit.names(["name", "cents", "stock"]))
+  models.register("receipt", examplekit.names(["product", "cents"]))
+  var app = yurt.app(Admin {}, move sessions, templates.registry(), yurt.router<Admin>())
+  app.install(database.handle(), accounts.roles(), move models)
+  return Ok(move app)
+}

@@ -1,0 +1,26 @@
+name: examples
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      YERUX_VERSION: '2.1.0'
+      YONDER_GTK_SMOKE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Yerux
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.0/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install desktop smoke test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 librsvg2-common
+      - name: Check applications and reproduce captures
+        run: bash check.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: examples
+          path: '*/expected/*'

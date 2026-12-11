@@ -1,0 +1,102 @@
+import examplekit
+import yawl
+import yarrow
+import yarrow.ui
+import std.env
+import std.http.server
+import std.sync
+
+struct Api {}
+struct Viewer {}
+derive Clone for Viewer
+
+struct Dashboard {
+  api: yawl.App<Api>,
+  pages: yarrow.App<Viewer>,
+  counters: Shared<yawl.Metrics>,
+  sample: sync.Semaphore,
+}
+
+impl yarrow.State for Viewer {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    return Err("This dashboard is read-only")
+  }
+}
+
+fn board(state: view Viewer, history: view List<String>) -> ui.Node {
+  var page = ui.stack()
+  page.append(ui.heading("Service dashboard"))
+  var result = ui.paragraph("0 healthy | 0 unavailable")
+  if !history.is_empty() { result = ui.paragraph(history.at(history.len() - 1)) }
+  result.keyed("totals")
+  page.append(move result)
+  page.append(ui.link("Prometheus metrics", "/metrics"))
+  return move page
+}
+
+fn healthy(state: view Api, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(server.text(200, "healthy"))
+}
+
+fn unavailable(state: view Api, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(server.text(503, "unavailable"))
+}
+
+fn totals(metrics: view String) -> String {
+  var good = 0
+  var bad = 0
+  let lines = metrics.split("\n")
+  for i in 0..lines.len() {
+    let line = lines.at(i)
+    if !line.starts_with("http_requests_total{{") { continue }
+    let pair = line.split("}} ")
+    if pair.len() != 2 { continue }
+    var n = 0
+    if !pair.at(1).parse_int(n) { continue }
+    if line.contains("route=\"/probe/healthy\",status=\"200\"") { good = good + n }
+    if line.contains("route=\"/probe/unavailable\",status=\"503\"") { bad = bad + n }
+  }
+  return "{good} healthy | {bad} unavailable"
+}
+
+impl server.Handler for Dashboard {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/") { return self.pages.handle(req) }
+    if !req.path.starts_with("/probe/") { return self.api.handle(req) }
+    self.sample.acquire()
+    let answer = self.api.handle(req)
+    self.pages.hub().publish("/", totals(self.counters.get().render()))
+    self.sample.release()
+    return move answer
+  }
+  fn streams(view self, req: view server.Request) -> Bool { return self.pages.streams(req) }
+  fn stream(view self, req: view server.Request, out: mut server.Stream) { self.pages.stream(req, out) }
+}
+
+fn launch(port: Int) -> Result<Bool, String> {
+  var pages = yarrow.pages<Viewer>()
+  let _ = pages.live("/", "Service dashboard", board)?
+  let pages_app = yarrow.app_from(move pages, Viewer {}, examplekit.secret()?)?
+  let counted = Shared.new(yawl.metrics())
+  var routes = yawl.router<Api>()
+  routes.get("/probe/healthy", healthy)
+  routes.get("/probe/unavailable", unavailable)
+  routes.layer(yawl.Layer<Api>.Count(counted.clone()))
+  routes.serve_metrics("/metrics", counted.clone())
+  var limits = yawl.config()
+  limits.workers = 16
+  return examplekit.serve(Dashboard {
+    api: yawl.app(Api {}, move routes), pages: move pages_app, counters: move counted, sample: sync.semaphore(1),
+  }, port, limits)
+}
+
+fn run() -> Result<String, String> {
+  let args = env.args()
+  if args.len() == 3 && args.at(1).eq("serve") {
+    let _ = launch(examplekit.port(args.at(2), true)?)?
+    return Ok("")
+  }
+  return Err("Usage: dashboard serve PORT")
+}
+
+fn main() { examplekit.line(run()) }

@@ -1,0 +1,8 @@
+[package]
+name = "dashboard_example"
+version = "0.1.0"
+
+[dependencies]
+examplekit = { path = "../common" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v0.7.0" }
+yarrow = { git = "https://github.com/yerux-lang/yarrow.git", tag = "v0.7.0" }

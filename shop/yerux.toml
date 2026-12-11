@@ -1,0 +1,9 @@
+[package]
+name = "shop_example"
+version = "0.1.0"
+
+[dependencies]
+examplekit = { path = "../common" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v0.7.0" }
+yonder = { git = "https://github.com/yerux-lang/yonder.git" }

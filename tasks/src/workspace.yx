@@ -1,0 +1,100 @@
+import notebook
+import yonder as ui
+import yonder.adaptive
+import yonder.textwork
+
+pub struct Workspace {
+  book: notebook.Notebook,
+  selected: Int,
+  query: String,
+  listing: Int,
+  reading: Int,
+  status: String,
+}
+
+pub fn open(book: notebook.Notebook) -> Workspace {
+  let selected = if book.notes.is_empty() { 0 } else { book.notes.at(0).id }
+  return Workspace { book: move book, selected: selected, query: String.new(), listing: 0, reading: 0, status: String.from("Local workspace") }
+}
+
+pub fn sample() -> Workspace {
+  var book = notebook.blank()
+  let first = book.create("Weekend checklist").unwrap()
+  let _ = book.write(first, "Pick up a library card.\nBuy a notebook and postcards.")
+  let second = book.create("Greenhouse").unwrap()
+  let _ = book.write(second, "Water seedlings on Monday. Move basil next to the window.")
+  let _ = book.create("Ideas for a walk")
+  let _ = book.toggle(second).unwrap()
+  book.pending = false
+  return open(move book)
+}
+
+impl ui.StatefulWidget for Workspace {
+  fn build(view self, _nav: view ui.Navigator) -> ui.Widget {
+    let theme = ui.material()
+    let title = ui.app_bar(theme, "Task desk")
+    var sidebar = List<ui.Widget>.new()
+    sidebar.push(adaptive.search_bar(theme, "Find", "search", self.query))
+    let needle = self.query.to_lower()
+    var entries = List<ui.Widget>.new()
+    for i in 0..self.book.notes.len() {
+      let note = self.book.notes.at(i)
+      if needle.is_empty() || note.title.to_lower().contains(needle) || note.body.to_lower().contains(needle) {
+        let mark = if note.done { "[x]" } else { "[ ]" }
+        let control = ui.choice(theme, "{mark} {note.id}. {note.title}", note.title, "select:{note.id}", "{note.id}", ui.Role.OptionItem, self.selected == note.id)
+        entries.push(ui.keyed("{note.id}", move control))
+      }
+    }
+    if entries.is_empty() { entries.push(ui.text("No matching tasks")) }
+    sidebar.push(ui.sized_box(28, 12, ui.list_view(move entries, self.listing)))
+
+    var editor = List<ui.Widget>.new()
+    let selected = self.book.index(self.selected)
+    if selected < 0 { editor.push(ui.text("Select or create a task")) }
+    else {
+      let note = self.book.notes.at(selected)
+      editor.push(ui.labeled("Title", ui.text_field(theme, "title", note.title, "title")))
+      let lines = textwork.wrapped_text(note.body, 36, ui.Ink.OnSurface, ui.body_face(), ui.FontFamily.Sans)
+      var rows = List<ui.Widget>.new()
+      rows.push(move lines)
+      editor.push(ui.sized_box(40, 11, ui.list_view(move rows, self.reading)))
+      editor.push(ui.elevated_button(theme, "Delete selected", "delete"))
+    }
+
+    var layout = List<ui.Widget>.new()
+    layout.push(ui.sized_box(28, 16, ui.column(move sidebar, 1)))
+    layout.push(ui.expanded(1, ui.column(move editor, 1)))
+    var body = List<ui.Widget>.new()
+    let state = if self.book.pending { "Unsynced" } else { "Saved" }
+    body.push(ui.semantic(ui.Role.Status, self.status, ui.text("{state} | revision {self.book.revision} | {self.status}")))
+    body.push(ui.row(move layout, 2))
+    body.push(ui.text("new TITLE  •  open ID  •  toggle  •  sync"))
+    return ui.scaffold(theme, move title, ui.padding(1, ui.column(move body, 1)))
+  }
+
+  fn set_state(mut self, event: view ui.Event, _nav: mut ui.Navigator) {
+    if event.action.eq("search") { self.query = event.value.clone(); self.listing = 0; return }
+    if event.action.eq("search:clear") { self.query.clear(); self.listing = 0; return }
+    if event.action.eq("delete") { let _ = self.delete_selected(); return }
+    if event.action.starts_with("select:") {
+      var id = 0
+      if event.value.parse_int(id) && self.book.index(id) >= 0 { self.selected = id; self.reading = 0 }
+      return
+    }
+    if event.action.eq("title") && event.kind == ui.EventKind.Submit {
+      match self.book.rename(self.selected, event.value) {
+        Ok(_) => { self.status = String.from("Title saved locally") }
+        Err(error) => { self.status = move error }
+      }
+    }
+  }
+}
+
+impl Workspace {
+  fn delete_selected(mut self) -> Bool {
+    if !self.book.delete(self.selected) { return false }
+    self.selected = if self.book.notes.is_empty() { 0 } else { self.book.notes.at(0).id }
+    self.reading = 0
+    return true
+  }
+}

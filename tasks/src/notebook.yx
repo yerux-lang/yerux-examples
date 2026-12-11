@@ -1,0 +1,178 @@
+import std.env
+import std.fs
+import std.io
+import std.json
+
+pub const MAX_NOTES: Int = 32
+pub const MAX_TITLE: Int = 120
+pub const MAX_BODY: Int = 4096
+pub const MAX_FILE: Int = 1048576
+pub const MAX_NUMBER: Int = 999999999
+
+pub struct Note { id: Int, title: String, body: String, done: Bool }
+
+pub struct Notebook {
+  revision: Int,
+  next_id: Int,
+  notes: List<Note>,
+  pending: Bool,
+}
+
+derive Clone for Note
+derive Clone for Notebook
+
+pub fn blank() -> Notebook {
+  return Notebook { revision: 0, next_id: 1, notes: List<Note>.new(), pending: false }
+}
+
+impl Notebook {
+  fn index(view self, id: Int) -> Int {
+    for i in 0..self.notes.len() {
+      if self.notes.at(i).id == id { return i }
+    }
+    return -1
+  }
+
+  fn create(mut self, title: view String) -> Result<Int, String> {
+    if title.trim().is_empty() || title.len() > MAX_TITLE { return Err("Enter a title up to 120 bytes") }
+    if self.notes.len() >= MAX_NOTES || self.next_id >= MAX_NUMBER { return Err("Task list is full") }
+    let id = self.next_id
+    self.next_id = id + 1
+    self.notes.push(Note { id: id, title: title.clone(), body: String.new(), done: false })
+    self.pending = true
+    return Ok(id)
+  }
+
+  fn rename(mut self, id: Int, title: view String) -> Result<Bool, String> {
+    if title.trim().is_empty() || title.len() > MAX_TITLE { return Err("Enter a title up to 120 bytes") }
+    let at = self.index(id)
+    if at < 0 { return Err("Select a task") }
+    if !self.notes.at(at).title.eq(title) {
+      self.notes[at].title = title.clone()
+      self.pending = true
+    }
+    return Ok(true)
+  }
+
+  fn write(mut self, id: Int, body: view String) -> Result<Bool, String> {
+    if body.len() > MAX_BODY { return Err("The task description exceeds 4096 bytes") }
+    let at = self.index(id)
+    if at < 0 { return Err("Select a task") }
+    if !self.notes.at(at).body.eq(body) {
+      self.notes[at].body = body.clone()
+      self.pending = true
+    }
+    return Ok(true)
+  }
+
+  fn toggle(mut self, id: Int) -> Result<Bool, String> {
+    let at = self.index(id)
+    if at < 0 { return Err("Select a task") }
+    let previous = self.notes.at(at).done
+    self.notes[at].done = !previous
+    self.pending = true
+    return Ok(!previous)
+  }
+
+  fn delete(mut self, id: Int) -> Bool {
+    let at = self.index(id)
+    if at < 0 { return false }
+    let _ = self.notes.remove(at)
+    self.pending = true
+    return true
+  }
+}
+
+pub fn value(book: view Notebook, local: Bool) -> json.Value {
+  var result = json.record()
+  result.put_int("revision", book.revision)
+  result.put_int("next_id", book.next_id)
+  var notes = List<json.Value>.new()
+  for i in 0..book.notes.len() {
+    let note = book.notes.at(i)
+    var record = json.record()
+    record.put_int("id", note.id)
+    record.put_str("title", note.title)
+    record.put_str("body", note.body)
+    record.put_bool("done", note.done)
+    notes.push(record.value())
+  }
+  result.put("tasks", json.Value.Arr(move notes))
+  if local { result.put_bool("pending", book.pending) }
+  return result.value()
+}
+
+fn decode_note(value: view json.Value) -> Result<Note, String> {
+  let id = json.get_int(value, "id").unwrap_or(0)
+  let title = json.get_str(value, "title").unwrap_or("")
+  let body = match json.get_str(value, "body") {
+    Some(content) => { move content }
+    None => { return Err("Missing task description") }
+  }
+  if id < 1 || title.trim().is_empty() || title.len() > MAX_TITLE || body.len() > MAX_BODY {
+    return Err("Invalid task")
+  }
+  let done = match json.get_bool(value, "done") { Some(flag) => { flag } None => { return Err("Missing task status") } }
+  return Ok(Note { done: done, id: id, title: move title, body: move body })
+}
+
+pub fn decode(raw: view String, local: Bool) -> Result<Notebook, String> {
+  if raw.len() > MAX_FILE { return Err("Notebook exceeds 1 MiB") }
+  let root = json.parse(raw).map_err(|error| error.show())?
+  var book = blank()
+  book.revision = json.get_int(root, "revision").unwrap_or(-1)
+  book.next_id = json.get_int(root, "next_id").unwrap_or(0)
+  if book.revision < 0 || book.revision > MAX_NUMBER || book.next_id < 1 || book.next_id > MAX_NUMBER {
+    return Err("Invalid taskbook revision or next ID")
+  }
+  if local { book.pending = json.get_bool(root, "pending").unwrap_or(false) }
+  let found = json.get(root, "tasks")
+  match found {
+    Some(json.Value.Arr(records)) => {
+      if records.len() > MAX_NOTES { return Err("Task list is full") }
+      for i in 0..records.len() {
+        let note = decode_note(records.at(i))?
+        if note.id >= book.next_id || book.index(note.id) >= 0 { return Err("Invalid or repeated task ID") }
+        book.notes.push(move note)
+      }
+    }
+    _ => { return Err("Expected a tasks array") }
+  }
+  return Ok(move book)
+}
+
+pub fn load(path: view String) -> Result<Notebook, String> {
+  match fs.read_to_string_limit(path, MAX_FILE) {
+    Ok(raw) => { return decode(raw, true) }
+    Err(error) => {
+      if error.kind == io.IoErrorKind.NotFound { return Ok(blank()) }
+      return Err(error.show())
+    }
+  }
+}
+
+fn replace(handle: fs.File, temp: view String, path: view String, data: view String) -> Result<Int, io.IoError> {
+  var file = move handle
+  let _ = file.write_str(data)?
+  let _ = file.sync()?
+  let _ = fs.close(move file)?
+  return fs.rename(temp, path)
+}
+
+pub fn save(path: view String, book: view Notebook) -> Result<Int, String> {
+  let temp = "{path}.tasks-{env.pid()}.tmp"
+  var options = fs.options()
+  options.read = false
+  options.write = true
+  options.create_new = true
+  options.mode = 384
+  let file = fs.open_with(temp, options).map_err(|error| error.show())?
+  let data = json.to_string(value(book, true))
+  match replace(move file, temp, path, data) {
+    Ok(count) => { return Ok(count) }
+    Err(error) => {
+      let _ = fs.remove_file(temp)
+      return Err(error.show())
+    }
+  }
+}

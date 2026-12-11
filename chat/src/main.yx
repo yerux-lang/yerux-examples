@@ -1,0 +1,190 @@
+import examplekit
+import yawl
+import yarrow
+import yarrow.ui as web
+import yonder as desk
+import yonder.painting
+import std.env
+import std.http.server
+import std.json
+import std.net
+import std.websocket
+
+struct Log { first: Int, lines: List<String> }
+struct Browser { room: Shared<Locked<Log>>, outgoing: String }
+derive Clone for Browser
+
+struct SocketSite { room: Shared<Locked<Log>>, feed: yarrow.Hub }
+struct Site { sockets: yawl.App<SocketSite>, pages: yarrow.App<Browser> }
+
+fn clean(text: view String) -> String {
+  return text.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+}
+
+fn say(name: view String, message: view String) -> Result<String, String> {
+  let nick = clean(name)
+  let text = clean(message)
+  if nick.is_empty() || nick.len() > 24 || text.is_empty() || text.len() > 240 {
+    return Err("Use a name of 1–24 bytes and a message of 1–240 bytes")
+  }
+  return Ok("{nick}: {text}")
+}
+
+fn record(room: view Shared<Locked<Log>>, line: view String) {
+  room.get().with(|log| {
+    if log.lines.len() == 100 {
+      let _ = log.lines.remove(0)
+      log.first = log.first + 1
+    }
+    log.lines.push(line.clone())
+  })
+}
+
+impl yarrow.State for Browser {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.kind.eq("submit") || !event.action.eq("say") { return Err("Unknown event") }
+    self.outgoing = say(event.field("name").unwrap_or(""), event.field("message").unwrap_or(""))?
+    return Ok(true)
+  }
+
+  fn committed(view self, page: view String, event: view yarrow.Event) {
+    record(self.room, self.outgoing)
+  }
+
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    return Some(self.outgoing.clone())
+  }
+}
+
+fn page(state: view Browser, lines: view List<String>) -> web.Node {
+  var layout = web.stack()
+  layout.append(web.heading("Workshop chat"))
+  var messages = web.items()
+  messages.keyed("messages")
+  for i in 0..lines.len() {
+    var item = web.item()
+    item.append(web.text(lines.at(i)))
+    messages.append(move item)
+  }
+  layout.append(move messages)
+  var form = web.form("say")
+  form.append(web.field("Name", "name", "", ""))
+  form.append(web.field("Message", "message", "", ""))
+  form.append(web.button("Send", "", ""))
+  layout.append(move form)
+  return move layout
+}
+
+// Desktop sockets get new messages; browsers receive the bounded page history.
+fn socket_chat(state: view SocketSite, req: view yawl.Request, socket: mut websocket.Socket) {
+  var cursor = state.room.get().with(|log| log.first + log.lines.len())
+  while socket.open() {
+    match socket.receive(100) {
+      Text(message) => {
+        if message.len() > 2048 { socket.close(1009, "message too long"); return }
+        let parsed = match json.parse(message) {
+          Ok(value) => { move value }
+          Err(_) => { socket.close(1008, "send an object with name and message"); return }
+        }
+        let line = match say(json.get_str(parsed, "name").unwrap_or(""), json.get_str(parsed, "message").unwrap_or("")) {
+          Ok(value) => { move value }
+          Err(_) => { socket.close(1008, "invalid name or message"); return }
+        }
+        record(state.room, line)
+        state.feed.publish("/", line)
+      }
+      Closed(_) => { return }
+      Binary(_) => { socket.close(1003, "text only"); return }
+      Timeout => {}
+    }
+    let (lines, next) = state.room.get().with(|log| {
+      var items = List<String>.new()
+      let start = if cursor < log.first { 0 } else { cursor - log.first }
+      for i in start..log.lines.len() { items.push(log.lines.at(i).clone()) }
+      return (move items, log.first + log.lines.len())
+    })
+    cursor = next
+    for i in 0..lines.len() { if !socket.send_text(lines.at(i)) { return } }
+  }
+}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/socket") {
+      if !server.same_origin(req) { return server.text(403, "Cross-origin socket refused") }
+      return self.sockets.handle(req)
+    }
+    return self.pages.handle(req)
+  }
+  fn upgrades(view self, req: view server.Request) -> Bool {
+    return req.path.eq("/socket") && server.same_origin(req) && self.sockets.upgrades(req)
+  }
+  fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+    self.sockets.upgraded(req, socket)
+  }
+  fn streams(view self, req: view server.Request) -> Bool { return self.pages.streams(req) }
+  fn stream(view self, req: view server.Request, out: mut server.Stream) { self.pages.stream(req, out) }
+}
+
+fn launch(port: Int) -> Result<Bool, String> {
+  let shared = Shared.new(Locked.new(Log { first: 0, lines: List<String>.new() }))
+  var pages = yarrow.pages<Browser>()
+  let _ = pages.live("/", "Workshop chat", page)?
+  let browser = yarrow.app_from(move pages, Browser { room: shared.clone(), outgoing: String.new() }, examplekit.secret()?)?
+  var routes = yawl.router<SocketSite>()
+  routes.ws("/socket", socket_chat)
+  let socket = yawl.app(SocketSite { room: move shared, feed: browser.hub() }, move routes)
+  var limits = yawl.config()
+  limits.workers = 16
+  limits.max_body = 4096
+  return examplekit.serve(Site { sockets: move socket, pages: move browser }, port, limits)
+}
+
+fn capture(lines: view List<String>, svg: Bool) -> String {
+  let theme = desk.material()
+  var content = List<desk.Widget>.new()
+  for i in 0..lines.len() { content.push(desk.text(lines.at(i))) }
+  let tree = desk.tree(desk.scaffold(theme, desk.app_bar(theme, "Workshop chat"), desk.padding(1, desk.column(move content, 1))), 56, 12)
+  let display = painting.display(tree.render)
+  if svg { return painting.svg(display) }
+  return painting.ascii(display)
+}
+
+fn client(port: Int, name: view String, message: view String, count: Int, svg: Bool) -> Result<String, String> {
+  let expected = say(name, message)?
+  let address = net.address("127.0.0.1", port).map_err(|error| error.show())?
+  var socket = websocket.connect(address, "/socket", List<String>.new(), 4000)?
+  var body = json.record()
+  body.put_str("name", name)
+  body.put_str("message", message)
+  if !socket.send_text(json.to_string(body.value())) { return Err("Could not send") }
+  var events = List<String>.new()
+  var acknowledged = false
+  while events.len() < count || !acknowledged {
+    if events.len() >= 20 { return Err("Server did not acknowledge the message") }
+    match socket.receive(5000) {
+      Text(line) => {
+        if line.eq(expected) { acknowledged = true }
+        events.push(move line)
+      }
+      _ => { return Err("Expected another chat event") }
+    }
+  }
+  socket.close(1000, "done")
+  return Ok(capture(events, svg))
+}
+
+fn run() -> Result<String, String> {
+  let args = env.args()
+  if args.len() == 3 && args.at(1).eq("serve") {
+    let _ = launch(examplekit.port(args.at(2), true)?)?
+    return Ok("")
+  }
+  var count = 0
+  if (args.len() == 6 || args.len() == 7) && args.at(1).eq("client") && args.at(5).parse_int(count) && count >= 1 && count <= 10 {
+    return client(examplekit.port(args.at(2), false)?, args.at(3), args.at(4), count, args.len() == 7 && args.at(6).eq("--svg"))
+  }
+  return Err("Usage: chat serve PORT | client PORT NAME MESSAGE EXPECTED_EVENTS [--svg]")
+}
+
+fn main() { examplekit.line(run()) }

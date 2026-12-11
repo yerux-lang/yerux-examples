@@ -1,0 +1,22 @@
+import notebook
+import std.http
+import std.json
+import std.net
+
+pub fn synchronize(book: view notebook.Notebook, port: Int, discard: Bool) -> Result<notebook.Notebook, String> {
+  if port <= 0 { return Err("Set --port to sync with the local server") }
+  let server = net.address("127.0.0.1", port).map_err(|error| error.show())?
+  let headers = List<(String, String)>.new()
+  let push = book.pending && !discard
+  let reply = if push {
+    http.put_json(server, "127.0.0.1", "/tasks", headers, json.to_string(notebook.value(book, false)))
+  } else {
+    http.get(server, "127.0.0.1", "/tasks", headers)
+  }
+  let response = (move reply).map_err(|error| error.show())?
+  if response.status == 409 { return Err("Conflict: local edits kept. Export your draft or use remote to replace it.") }
+  if response.status != 200 { return Err("Sync failed (HTTP {response.status})") }
+  let updated = notebook.decode(response.body, false)?
+  if push && updated.revision != book.revision + 1 { return Err("Server did not acknowledge the changes") }
+  return Ok(move updated)
+}

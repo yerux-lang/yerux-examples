@@ -1,0 +1,172 @@
+import examplekit
+import site
+import notebook
+import remote
+import workspace
+import yonder as ui
+import yonder.devtools
+import yonder.painting
+import std.env
+import std.io
+import std.json
+import std.math
+
+struct Options { cache: String, port: Int, interactive: Bool, svg: Bool, inspect: Option<String> }
+
+fn options() -> Result<Options, String> {
+  let args = env.args()
+  var result = Options {
+    cache: env.get("YONDER_STATE").unwrap_or(""), port: 0, interactive: false,
+    svg: false, inspect: None,
+  }
+  var i = 1
+  while i < args.len() {
+    let arg = args.at(i)
+    if arg.eq("--svg") { result.svg = true }
+    else if arg.eq("--interactive") { result.interactive = true }
+    else if arg.eq("--cache") && i + 1 < args.len() { i = i + 1; result.cache = args.at(i).clone() }
+    else if arg.eq("--inspect") && i + 1 < args.len() { i = i + 1; result.inspect = Some(args.at(i).clone()) }
+    else if arg.eq("--port") && i + 1 < args.len() {
+      i = i + 1
+      if !args.at(i).parse_int(result.port) || result.port < 1 || result.port > 65535 { return Err("Invalid sync port") }
+    } else { return Err("Usage: tasks [--cache PATH] [--port PORT] [--interactive] [--svg] [--inspect QUERY]") }
+    i = i + 1
+  }
+  if result.cache.is_empty() && result.interactive { result.cache = String.from("tasks.local.json") }
+  return Ok(move result)
+}
+
+fn frame(state: view workspace.Workspace, nav: view ui.Navigator) -> ui.Tree {
+  return ui.tree(state.build(nav), 76, 25)
+}
+
+fn capture(tree: view ui.Tree, opts: view Options) -> String {
+  match opts.inspect {
+    Some(query) => { return devtools.inspect(tree, query) }
+    None => {}
+  }
+  let screen = painting.display(tree.render)
+  if opts.svg { return painting.svg(screen) }
+  return painting.ascii(screen)
+}
+
+fn receive(state: mut workspace.Workspace, opts: view Options, discard: Bool) -> Result<Bool, String> {
+  let next = remote.synchronize(state.book, opts.port, discard)?
+  let _ = notebook.save(opts.cache, next)?
+  state.book = move next
+  if state.book.index(state.selected) < 0 {
+    state.selected = if state.book.notes.is_empty() { 0 } else { state.book.notes.at(0).id }
+  }
+  state.reading = 0
+  state.listing = 0
+  state.status = String.from("Sync complete")
+  return Ok(true)
+}
+
+fn command(state: mut workspace.Workspace, tree: view ui.Tree, opts: view Options, line: view String) -> Result<Bool, String> {
+  if line.eq("show") {
+    let _ = io.write_stdout(capture(tree, opts)).map_err(|error| error.show())?
+    return Ok(false)
+  }
+  if line.eq("export") {
+    let _ = io.write_stdout("{json.to_pretty(notebook.value(state.book, false))}\n").map_err(|error| error.show())?
+    return Ok(false)
+  }
+  if line.eq("sync") || line.eq("use-remote") { return receive(state, opts, line.eq("use-remote")) }
+  if line.starts_with("search ") {
+    state.query = line.slice(7, line.len())
+    state.listing = 0
+    return Ok(true)
+  }
+  if line.starts_with("open ") {
+    var id = 0
+    let number = line.slice(5, line.len())
+    if !number.parse_int(id) || state.book.index(id) < 0 { return Err("No matching task ID") }
+    state.selected = id
+    state.reading = 0
+    return Ok(true)
+  }
+  if line.starts_with("scroll ") {
+    let parts = line.split(" ")
+    var rows = 0
+    if parts.len() != 3 || !parts.at(2).parse_int(rows) { return Err("Use scroll list ROWS or scroll body ROWS") }
+    if parts.at(1).eq("list") { state.listing = math.clamp(state.listing.saturating_add(rows), 0, 32) }
+    else if parts.at(1).eq("body") { state.reading = math.clamp(state.reading.saturating_add(rows), 0, 4096) }
+    else { return Err("Use scroll list ROWS or scroll body ROWS") }
+    return Ok(true)
+  }
+  let original = state.book.clone()
+  let previous = state.selected
+  let reading = state.reading
+  if line.starts_with("new ") {
+    state.selected = state.book.create(line.slice(4, line.len()))?
+    state.reading = 0
+    state.status = String.from("Created locally")
+  } else if line.starts_with("rename ") {
+    let _ = state.book.rename(state.selected, line.slice(7, line.len()))?
+    state.status = String.from("Title saved locally")
+  } else if line.starts_with("body ") {
+    let arg = line.slice(5, line.len())
+    let parsed = json.parse(arg).map_err(|error| error.show())?
+    match json.as_str(parsed) {
+      Some(value) => { let _ = state.book.write(state.selected, value)? }
+      None => { return Err("Use a JSON string for the note body") }
+    }
+    state.status = String.from("Body saved locally")
+  } else if line.eq("toggle") {
+    let done = state.book.toggle(state.selected)?
+    state.status = if done { String.from("Task completed") } else { String.from("Task reopened") }
+  } else if line.eq("delete") {
+    if !state.delete_selected() { return Err("Select a task") }
+    state.status = String.from("Deleted locally")
+  } else {
+    return Err("Commands: new TITLE, open ID, rename TITLE, body JSON_STRING, search TEXT, scroll list|body ROWS, toggle, delete, show, export, sync, use-remote, quit")
+  }
+  match notebook.save(opts.cache, state.book) {
+    Ok(_) => { return Ok(true) }
+    Err(error) => {
+      state.book = move original
+      state.selected = previous
+      state.reading = reading
+      return Err(move error)
+    }
+  }
+}
+
+fn run() -> Result<Bool, String> {
+  let args = env.args()
+  if args.len() > 1 && args.at(1).eq("serve") {
+    if args.len() != 4 { return Err("Usage: tasks serve PORT DATABASE.json") }
+    return site.launch(examplekit.port(args.at(2), true)?, args.at(3))
+  }
+  let opts = options()?
+  var state = if opts.cache.is_empty() { workspace.sample() } else { workspace.open(notebook.load(opts.cache)?) }
+  let nav = ui.navigator("notes")
+  var tree = frame(state, nav)
+  while opts.interactive {
+    let read = io.read_line().map_err(|error| error.show())?
+    match move read {
+      Some(line) => {
+        if line.eq("quit") { break }
+        match command(state, tree, opts, line) {
+          Ok(updated) => { if updated { tree.rebuild(state.build(nav)) } }
+          Err(error) => {
+            let _ = io.write_stderr("{error}\n")
+            state.status = move error
+            tree.rebuild(state.build(nav))
+          }
+        }
+      }
+      None => { break }
+    }
+  }
+  let _ = io.write_stdout(capture(tree, opts)).map_err(|error| error.show())?
+  return Ok(true)
+}
+
+fn main() {
+  match run() {
+    Ok(_) => {}
+    Err(error) => { let _ = io.write_stderr("{error}\n"); io.exit(1) }
+  }
+}
