@@ -18,11 +18,11 @@ dependencies = []
 
 [[package]]
 name = "yawl"
-version = "0.7.0"
+version = "0.8.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yawl.git"
-tag = "v0.7.0"
-rev = "878fb366aad291b29a965839a724115d204934eb"
+tag = "v0.8.0"
+rev = "891f815f36b999bc8ddf555d99bcc93793c3d12e"
 dependencies = []
 
 [[package]]
@@ -30,6 +30,7 @@ name = "yonder"
 version = "0.8.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yonder.git"
+tag = "v0.8.0"
 rev = "1d6d803e62e199f1b06c878ae7d9f6b85cf8102c"
 dependencies = []
 
@@ -38,5 +39,6 @@ name = "yurt"
 version = "0.7.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yurt.git"
+tag = "v0.7.0"
 rev = "ad2ab939d5edb09d69330e6e26c5169c6c5e99cd"
 dependencies = []

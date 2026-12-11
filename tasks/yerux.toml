@@ -4,5 +4,5 @@ version = "0.1.0"
 
 [dependencies]
 examplekit = { path = "../common" }
-yoke = { git = "https://github.com/yerux-lang/yoke.git" }
-yonder = { git = "https://github.com/yerux-lang/yonder.git" }
+yoke = { git = "https://github.com/yerux-lang/yoke.git", tag = "v0.7.0" }
+yonder = { git = "https://github.com/yerux-lang/yonder.git", tag = "v0.8.0" }

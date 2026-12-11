@@ -20,6 +20,7 @@ name = "yoke"
 version = "0.7.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yoke.git"
+tag = "v0.7.0"
 rev = "03cf55c01773bd7bafa7f36778c0300260012c03"
 dependencies = []
 
@@ -28,5 +29,6 @@ name = "yonder"
 version = "0.8.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yonder.git"
+tag = "v0.8.0"
 rev = "1d6d803e62e199f1b06c878ae7d9f6b85cf8102c"
 dependencies = []

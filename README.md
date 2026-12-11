@@ -29,8 +29,8 @@ The checks use temporary databases and automatically assigned loopback ports.
 GTK 3 and GdkPixbuf. GitHub Actions runs this mode and uploads the captures.
 Use `UPDATE_CAPTURES=1 bash check.sh` to refresh the captures after an intentional UI change.
 
-Yawl and Yarrow use published Git tags. Yurt, Yoke and Yonder use Git
-dependencies whose exact public commits are recorded in each `yerux.lock`.
+Each manifest pins its framework dependencies to published Git tags.
+The corresponding `yerux.lock` records the resolved commits.
 All builds use `--locked`. To update a dependency, run `yerux update` from
 its app directory, review the lockfile diff and run the checks again.
 

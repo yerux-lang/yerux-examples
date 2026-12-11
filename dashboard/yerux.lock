@@ -17,18 +17,18 @@ dependencies = []
 
 [[package]]
 name = "yarrow"
-version = "0.7.0"
+version = "0.8.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yarrow.git"
-tag = "v0.7.0"
-rev = "5f0732715efcfcdccd8e873a863ede9ae5eb1cc6"
+tag = "v0.8.0"
+rev = "a943ddc7ab73405cd8ac765c83263f493ae9a6c9"
 dependencies = []
 
 [[package]]
 name = "yawl"
-version = "0.7.0"
+version = "0.8.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yawl.git"
-tag = "v0.7.0"
-rev = "878fb366aad291b29a965839a724115d204934eb"
+tag = "v0.8.0"
+rev = "891f815f36b999bc8ddf555d99bcc93793c3d12e"
 dependencies = []
