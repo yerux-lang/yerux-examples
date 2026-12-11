@@ -6,13 +6,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     env:
-      YERUX_VERSION: '2.1.0'
+      YERUX_VERSION: '2.1.1'
       YONDER_GTK_SMOKE: '1'
     steps:
       - uses: actions/checkout@v5
       - name: Install stable Yerux
         run: |
-          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.0/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.1/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Install desktop smoke test dependencies
         run: |
